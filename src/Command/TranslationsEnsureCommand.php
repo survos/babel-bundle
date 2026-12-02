@@ -33,7 +33,7 @@ final class TranslationsEnsureCommand
         #[Option('Provider engine value for STR_TR rows (optional; NOT a stub marker).')]
         ?string $engine = null,
 
-        #[Option('Initial status for inserted STR_TR rows (enum-ready).')]
+        #[Option('Initial workflow marking for inserted STR_TR rows.')]
         string $status = 'new',
 
         #[Option('Extra meta (JSON object) merged into stub meta.')]
@@ -160,7 +160,7 @@ final class TranslationsEnsureCommand
                 BabelSchema::STR_TR_TARGET_LOCALE,
                 BabelSchema::STR_TR_ENGINE,
                 BabelSchema::STR_TR_TEXT,
-                BabelSchema::STR_TR_STATUS,
+                BabelSchema::STR_TR_MARKING,
                 BabelSchema::STR_TR_META,
                 BabelSchema::STR_CODE,
                 BabelSchema::STR_TABLE,

@@ -14,16 +14,22 @@ use Doctrine\ORM\Event\OnFlushEventArgs;
 use Doctrine\ORM\Event\PostFlushEventArgs;
 use Doctrine\ORM\Events;
 use Psr\Log\LoggerInterface;
+use Survos\BabelBundle\Event\StringsRegisteredEvent;
 use Survos\BabelBundle\Runtime\BabelSchema;
 use Survos\BabelBundle\Service\LocaleContext;
 use Survos\BabelBundle\Service\TargetLocaleResolver;
 use Survos\BabelBundle\Service\TranslatableIndex;
 use Survos\Lingua\Contracts\Attribute\Translatable;
 use Survos\Lingua\Core\Identity\HashUtil;
+use Symfony\Contracts\EventDispatcher\EventDispatcherInterface;
 use Symfony\Contracts\Service\ResetInterface;
 
 final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, ResetInterface
 {
+    /**
+     * @deprecated No longer written. A blank STR_TR row is just `text IS NULL` with a NULL engine;
+     *             engine records only who produced the text. Kept for code that still filters on it.
+     */
     public const string BABEL_ENGINE = 'babel';
 
     /**
@@ -32,8 +38,9 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
      *     sourceLocale:string,
      *     context:?string,
      *     targetLocales:list<string>,
+     *     engines:array<string, ?string>,
      *     meta:array
-     * }> keyed by str.code
+     * }> keyed by str.code; engines: target locale => engine the field asked for
      */
     private array $pending = [];
 
@@ -48,6 +55,8 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
         private readonly TranslatableIndex $index,
         private readonly TargetLocaleResolver $targetLocaleResolver,
         private readonly bool $debug = false,
+        /** Announces the STR_TR rows each flush ensured (StringsRegisteredEvent); optional. */
+        private readonly ?EventDispatcherInterface $dispatcher = null,
     ) {
     }
 
@@ -105,6 +114,8 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
         $sqlTrUpsert = $this->buildSqlTrUpsert($pf, $trTable);
 
         $started = false;
+        $committed = false;
+        $registered = []; // STR_TR rows ensured by this flush, announced once written
 
         try {
             if (!$conn->isTransactionActive()) {
@@ -145,15 +156,18 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
                     $params = [
                         'str_code' => $code,
                         'target_locale' => $loc,
-                        'engine' => self::BABEL_ENGINE,
+                        // The engine the field asked for; null = the app/server default.
+                        'engine' => $row['engines'][$loc] ?? null,
                         'meta' => \json_encode([], JSON_THROW_ON_ERROR),
                     ];
 
                     try {
                         $conn->executeStatement($sqlTrEnsure, $params);
+                        $registered[] = ['strCode' => $code, 'targetLocale' => $loc];
                     } catch (\Throwable $e) {
                         if ($pf instanceof SQLitePlatform && $this->isSqliteConflictTargetError($e)) {
                             $this->sqliteTrEnsureFallback($conn, $trTable, $params);
+                            $registered[] = ['strCode' => $code, 'targetLocale' => $loc];
                         } else {
                             $this->logPhaseError('TR_ENSURE', $sqlTrEnsure, $params, $e);
                         }
@@ -171,7 +185,7 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
                 $params = [
                     'str_code' => $r['str_code'],
                     'target_locale' => $loc,
-                    'engine' => $r['engine'] ?? self::BABEL_ENGINE,
+                    'engine' => $r['engine'] ?? null,
                     'text' => $r['text'],
                     'meta' => \json_encode([], JSON_THROW_ON_ERROR),
                 ];
@@ -191,6 +205,7 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
             if ($started) {
                 $conn->commit();
             }
+            $committed = true;
         } catch (\Throwable $e) {
             if ($started && $conn->isTransactionActive()) {
                 $conn->rollBack();
@@ -208,6 +223,12 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
             $this->pending = [];
             $this->pendingWithText = [];
             $this->inPostFlush = false;
+        }
+
+        // Only after the rows are written. (When the caller holds an outer transaction, "written"
+        // is not yet "committed"; listeners that hand the rows to a worker should know that.)
+        if ($committed && [] !== $registered) {
+            $this->dispatcher?->dispatch(new StringsRegisteredEvent($registered));
         }
     }
 
@@ -248,18 +269,19 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
         throw new \RuntimeException('Unsupported DB platform for STR upsert: '.$pf::class);
     }
 
+    // One STR_TR row per (str_code, target_locale); engine is an output, not part of the key.
     private function buildSqlTrEnsure(object $pf, string $trTable): string
     {
         if ($pf instanceof PostgreSQLPlatform) {
             return "INSERT INTO {$trTable} (str_code, target_locale, engine, text, meta)
                     VALUES (:str_code, :target_locale, :engine, NULL, :meta::jsonb)
-                    ON CONFLICT (str_code, target_locale, engine) DO NOTHING";
+                    ON CONFLICT (str_code, target_locale) DO NOTHING";
         }
 
         if ($pf instanceof SQLitePlatform || $pf instanceof \DuckDb\DBAL\Platforms\DuckDBPlatform) {
             return "INSERT INTO {$trTable} (str_code, target_locale, engine, text, meta)
                     VALUES (:str_code, :target_locale, :engine, NULL, :meta)
-                    ON CONFLICT(str_code, target_locale, engine) DO NOTHING";
+                    ON CONFLICT(str_code, target_locale) DO NOTHING";
         }
 
         return "INSERT INTO {$trTable} (str_code, target_locale, engine, text, meta)
@@ -272,16 +294,18 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
         if ($pf instanceof PostgreSQLPlatform) {
             return "INSERT INTO {$trTable} (str_code, target_locale, engine, text, meta)
                     VALUES (:str_code, :target_locale, :engine, :text, :meta::jsonb)
-                    ON CONFLICT (str_code, target_locale, engine) DO UPDATE
+                    ON CONFLICT (str_code, target_locale) DO UPDATE
                       SET text = EXCLUDED.text,
+                          engine = EXCLUDED.engine,
                           meta = EXCLUDED.meta";
         }
 
         if ($pf instanceof SQLitePlatform || $pf instanceof \DuckDb\DBAL\Platforms\DuckDBPlatform) {
             return "INSERT INTO {$trTable} (str_code, target_locale, engine, text, meta)
                     VALUES (:str_code, :target_locale, :engine, :text, :meta)
-                    ON CONFLICT(str_code, target_locale, engine) DO UPDATE SET
+                    ON CONFLICT(str_code, target_locale) DO UPDATE SET
                       text = excluded.text,
+                      engine = excluded.engine,
                       meta = excluded.meta";
         }
 
@@ -289,6 +313,7 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
                 VALUES (:str_code, :target_locale, :engine, :text, :meta)
                 ON DUPLICATE KEY UPDATE
                   text = VALUES(text),
+                  engine = VALUES(engine),
                   meta = VALUES(meta)";
     }
 
@@ -321,8 +346,8 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
         $ins = "INSERT OR IGNORE INTO {$trTable} (str_code, target_locale, engine, text, meta)
                 VALUES (:str_code, :target_locale, :engine, :text, :meta)";
         $upd = "UPDATE {$trTable}
-                SET text = :text, meta = :meta
-                WHERE str_code = :str_code AND target_locale = :target_locale AND engine = :engine";
+                SET text = :text, engine = :engine, meta = :meta
+                WHERE str_code = :str_code AND target_locale = :target_locale";
 
         $conn->executeStatement($ins, $params);
         $conn->executeStatement($upd, $params);
@@ -379,11 +404,24 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
 
             $strCode = HashUtil::calcSourceKey($original, $srcLocale);
 
+            // The engine each target locale should be translated by, as the field declares it
+            // (#[Translatable(engine: ...)]); null leaves it to the app/server default. A string
+            // comes from the compiled index; only a closure needs the attribute at runtime.
+            $declared = $this->index->engineFor($class, $field);
+            $attr = $declared['callable'] ? $this->translatableAttribute($class, $field) : null;
+            $engines = [];
+            foreach ($resolvedTargets as $target) {
+                $engines[HashUtil::normalizeLocale((string) $target)] = null !== $attr
+                    ? $attr->engineFor($original, $srcLocale, (string) $target, $entity)
+                    : $declared['engine'];
+            }
+
             $this->pending[$strCode] = [
                 'source' => $original,
                 'sourceLocale' => $srcLocale,
                 'context' => null,
                 'targetLocales' => $resolvedTargets,
+                'engines' => $engines,
                 'meta' => [],
             ];
 
@@ -391,6 +429,29 @@ final class StringBackedTranslatableFlushSubscriber implements EventSubscriber, 
         }
 
         return $count;
+    }
+
+    /**
+     * The field's #[Translatable], for closure engines only (a closure cannot live in the compiled
+     * index). Reflected once per class and field, then cached for the life of the process.
+     *
+     * @var array<string, ?Translatable> keyed by "class::field"
+     */
+    private array $attributes = [];
+
+    private function translatableAttribute(string $class, string $field): ?Translatable
+    {
+        $key = $class.'::'.$field;
+        if (!\array_key_exists($key, $this->attributes)) {
+            $attr = null;
+            if (\property_exists($class, $field)) {
+                $found = (new \ReflectionProperty($class, $field))->getAttributes(Translatable::class)[0] ?? null;
+                $attr = $found?->newInstance();
+            }
+            $this->attributes[$key] = $attr;
+        }
+
+        return $this->attributes[$key];
     }
 
     private function resolveSourceLocale(object $entity, string $class): string

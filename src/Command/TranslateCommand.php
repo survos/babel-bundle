@@ -148,7 +148,7 @@ final class TranslateCommand
             $qb = $trRepo->createQueryBuilder('t')
                 ->andWhere('t.targetLocale = :loc')->setParameter('loc', $targetLocale)
                 ->andWhere('(t.text IS NULL OR t.text = \'\')')
-                ->andWhere('t.status = :status')->setParameter('status', StrTranslationBase::STATUS_NEW)
+                ->andWhere('t.marking = :marking')->setParameter('marking', StrTranslationBase::STATUS_NEW)
                 ->orderBy('t.strCode');
 
             if ($limit > 0) {
@@ -228,7 +228,7 @@ final class TranslateCommand
 
                 if (!$dryRun) {
                     $tr->text = $translated;
-                    $tr->status = StrTranslationBase::STATUS_TRANSLATED;
+                    $tr->marking = StrTranslationBase::STATUS_TRANSLATED;
                     $tr->engine = $engine;
                     $tr->updatedAt = new \DateTimeImmutable();
                 }

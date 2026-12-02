@@ -38,11 +38,12 @@ abstract class StrTranslationBase
     public ?string $text = null;
 
     /**
-     * Translation workflow status (enum-ready).
-     * Default "new" means stub exists but not yet translated.
+     * Marking of lingua-bundle's "str_tr" workflow (new → queued → translated, or failed/stale).
+     * "new" means the row exists and nothing has been sent yet. Move it with workflow transitions,
+     * not by assigning it.
      */
     #[ORM\Column(length: 16, options: ['default' => self::STATUS_NEW])]
-    public string $status = self::STATUS_NEW;
+    public string $marking = self::STATUS_NEW;
 
     #[ORM\Column(type: Types::DATETIME_IMMUTABLE, nullable: true)]
     public ?\DateTimeImmutable $updatedAt = null;

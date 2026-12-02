@@ -51,6 +51,19 @@ final class TranslatableIndex
     }
 
     /**
+     * The engine a field declared in #[Translatable(engine:)]: the compiled string, or callable=true
+     * when it is a closure that must be called at runtime. Both empty = use the default.
+     *
+     * @return array{engine:?string, callable:bool}
+     */
+    public function engineFor(string $class, string $field): array
+    {
+        $f = $this->map[$class]['fields'][$field] ?? [];
+
+        return ['engine' => \is_string($f['engine'] ?? null) ? $f['engine'] : null, 'callable' => (bool) ($f['engineCallable'] ?? false)];
+    }
+
+    /**
      * @return list<string>
      */
     public function fieldsFor(string $class): array

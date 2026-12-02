@@ -38,8 +38,10 @@ final class BabelSchema
     public const string STR_TR_TEXT = 'text';
     public const string STR_TR_META = 'meta';
 
-    // NEW: status column (string/enum-ready)
-    public const string STR_TR_STATUS = 'status';
+    // Workflow marking column (lingua-bundle's "str_tr" workflow)
+    public const string STR_TR_MARKING = 'marking';
+    /** @deprecated Use STR_TR_MARKING; the column was renamed from "status". */
+    public const string STR_TR_STATUS = self::STR_TR_MARKING;
 
     /** @deprecated Use STR_TR_STR_CODE */
     public const string TRANSLATION_STR_CODE = self::STR_TR_STR_CODE;

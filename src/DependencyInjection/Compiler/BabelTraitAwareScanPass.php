@@ -20,7 +20,7 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
  *
  * Map shape (per FQCN):
  *   [
- *     'fields'         => [ fieldName => ['context' => ?string], ... ],
+ *     'fields'         => [ fieldName => ['context' => ?string, 'engine' => ?string, 'engineCallable' => bool], ... ],
  *     'terms'          => [ fieldName => ['set'=>string,'multiple'=>bool,'context'=>?string], ... ],
  *     'localeAccessor' => ['type'=>'prop'|'method','name'=>string,'format'=>?string] | null,
  *     'sourceLocale'   => ?string,
@@ -176,6 +176,10 @@ final class BabelTraitAwareScanPass implements CompilerPassInterface
             $meta = $attrs[0]->newInstance();
             $fields[$p->getName()] = [
                 'context' => $meta->context ?? null,
+                // A string engine is compiled in; a closure cannot be dumped into the container,
+                // so only the fact that one exists is, and the subscriber calls it at runtime.
+                'engine' => \is_string($meta->engine ?? null) ? $meta->engine : null,
+                'engineCallable' => ($meta->engine ?? null) instanceof \Closure,
             ];
         }
 

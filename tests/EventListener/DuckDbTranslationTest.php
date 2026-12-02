@@ -43,7 +43,7 @@ final class DuckDbTranslationTest extends TestCase
         $strId = 'duckdb' === $engine ? "INTEGER DEFAULT nextval('str_id_seq') PRIMARY KEY" : 'INTEGER PRIMARY KEY AUTOINCREMENT';
         $trId = 'duckdb' === $engine ? "INTEGER DEFAULT nextval('str_tr_id_seq') PRIMARY KEY" : 'INTEGER PRIMARY KEY AUTOINCREMENT';
         $db->executeStatement('CREATE TABLE str (id '.$strId.', code VARCHAR UNIQUE, source_locale VARCHAR, source VARCHAR, context VARCHAR, meta VARCHAR)');
-        $db->executeStatement('CREATE TABLE str_tr (id '.$trId.', str_code VARCHAR, target_locale VARCHAR, engine VARCHAR, text VARCHAR, meta VARCHAR, UNIQUE(str_code, target_locale, engine))');
+        $db->executeStatement('CREATE TABLE str_tr (id '.$trId.', str_code VARCHAR, target_locale VARCHAR, engine VARCHAR, text VARCHAR, meta VARCHAR, UNIQUE(str_code, target_locale))');
 
         return $db;
     }
@@ -57,28 +57,31 @@ final class DuckDbTranslationTest extends TestCase
             $listener = $reflection->newInstanceWithoutConstructor();
             $sql = static fn (string $method, string $table): string => $reflection->getMethod($method)->invoke($listener, $db->getDatabasePlatform(), $table);
             $source = ['code' => 'probe', 'source_locale' => 'nl', 'source' => 'munt', 'context' => null, 'meta' => '{}'];
-            $translation = ['str_code' => 'probe', 'target_locale' => 'en', 'engine' => 'babel', 'meta' => '{}'];
+            // A blank row has no engine; the engine arrives with the text, on the same row.
+            $stub = ['str_code' => 'probe', 'target_locale' => 'en', 'engine' => null, 'meta' => '{}'];
             foreach (['coin', 'updated coin'] as $text) {
                 $db->executeStatement($sql('buildSqlStrUpsert', 'str'), $source);
-                $db->executeStatement($sql('buildSqlTrEnsure', 'str_tr'), $translation);
-                $db->executeStatement($sql('buildSqlTrUpsert', 'str_tr'), [...$translation, 'text' => $text]);
+                $db->executeStatement($sql('buildSqlTrEnsure', 'str_tr'), $stub);
+                $db->executeStatement($sql('buildSqlTrUpsert', 'str_tr'), [...$stub, 'engine' => 'lecto', 'text' => $text]);
             }
             self::assertSame(1, (int) $db->fetchOne('SELECT count(*) FROM str'));
             self::assertSame(1, (int) $db->fetchOne('SELECT count(*) FROM str_tr'));
             self::assertSame('updated coin', $db->fetchOne('SELECT text FROM str_tr'));
+            self::assertSame('lecto', $db->fetchOne('SELECT engine FROM str_tr'));
         } finally {
             $db->close();
         }
     }
 
     #[DataProvider('engines')]
-    public function testBlankProviderStubCannotMaskSuppliedEnglish(string $engine): void
+    public function testFilledRowResolvesToItsText(string $engine): void
     {
         $db = $this->connection($engine);
         try {
+            // One row per (string, locale): a second, blank row for the same pair cannot exist, so
+            // the old "blank stub must not mask supplied text" case is ruled out by the schema.
             $code = HashUtil::calcSourceKey('munt', 'nl');
-            $db->insert('str_tr', ['str_code' => $code, 'target_locale' => 'en', 'engine' => null, 'text' => 'coin', 'meta' => '{}']);
-            $db->insert('str_tr', ['str_code' => $code, 'target_locale' => 'en', 'engine' => 'babel', 'text' => null, 'meta' => '{}']);
+            $db->insert('str_tr', ['str_code' => $code, 'target_locale' => 'en', 'engine' => 'lecto', 'text' => 'coin', 'meta' => '{}']);
             $owner = new SimpleOwner();
             $owner->labelBacking = 'munt';
             $index = new TranslatableIndex([SimpleOwner::class => ['fields' => ['label' => ['context' => null]], 'sourceLocale' => 'nl']]);

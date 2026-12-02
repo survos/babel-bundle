@@ -34,7 +34,8 @@ final class TermRegistry implements ResetInterface
     ) {
     }
 
-    public function ensureTermSet(string $setCode, ?string $label = null, ?string $description = null): TermSet
+    /** @param ?string $engine lingua engine for this set's label/description (null = default) */
+    public function ensureTermSet(string $setCode, ?string $label = null, ?string $description = null, ?string $engine = null): TermSet
     {
         if (isset($this->setCache[$setCode])) {
             $set = $this->setCache[$setCode];
@@ -51,10 +52,10 @@ final class TermRegistry implements ResetInterface
         }
 
         if (null !== $label) {
-            $set->labelCode = $this->ensureStrCode($label, context: "term_set:$setCode:label", createStubs: true);
+            $set->labelCode = $this->ensureStrCode($label, context: "term_set:$setCode:label", createStubs: true, engine: $engine);
         }
         if (null !== $description) {
-            $set->descriptionCode = $this->ensureStrCode($description, context: "term_set:$setCode:description", createStubs: true);
+            $set->descriptionCode = $this->ensureStrCode($description, context: "term_set:$setCode:description", createStubs: true, engine: $engine);
         }
 
         return $set;
@@ -66,6 +67,8 @@ final class TermRegistry implements ResetInterface
         ?string $label = null,
         ?string $description = null,
         ?string $path = null,
+        /* Lingua engine for this term's label/description, e.g. "lecto-v2" for facets (null = default). */
+        ?string $engine = null,
     ): Term {
         $cacheKey = $setCode.'|'.$termCode;
 
@@ -95,10 +98,10 @@ final class TermRegistry implements ResetInterface
         }
 
         if (null !== $label) {
-            $term->labelCode = $this->ensureStrCode($label, context: "term:$setCode:$termCode:label", createStubs: true);
+            $term->labelCode = $this->ensureStrCode($label, context: "term:$setCode:$termCode:label", createStubs: true, engine: $engine);
         }
         if (null !== $description) {
-            $term->descriptionCode = $this->ensureStrCode($description, context: "term:$setCode:$termCode:description", createStubs: true);
+            $term->descriptionCode = $this->ensureStrCode($description, context: "term:$setCode:$termCode:description", createStubs: true, engine: $engine);
         }
 
         return $term;
@@ -107,10 +110,10 @@ final class TermRegistry implements ResetInterface
     /**
      * Creates (or returns existing) Str.code for the given source text + locale + context.
      *
-     * If createStubs=true, also creates STR_TR stub rows (engine=babel, text NULL) for target locales so
-     * babel:push can find them.
+     * If createStubs=true, also creates blank STR_TR rows (text NULL) for target locales so lingua:push
+     * can find them, carrying $engine: the lingua engine that should translate them (null = default).
      */
-    public function ensureStrCode(string $source, ?string $context = null, bool $createStubs = false): string
+    public function ensureStrCode(string $source, ?string $context = null, bool $createStubs = false, ?string $engine = null): string
     {
         $sourceLocale = $this->localeContext->get();
         assert($sourceLocale);
@@ -126,7 +129,7 @@ final class TermRegistry implements ResetInterface
         $str = $this->entityManager->getRepository(Str::class)->findOneBy(['code' => $code]);
         if ($str) {
             if ($createStubs) {
-                $this->ensureTranslationStubs($code, $sourceLocale);
+                $this->ensureTranslationStubs($code, $sourceLocale, $engine);
             }
 
             return $this->strCache[$cacheKey] = $code;
@@ -140,13 +143,14 @@ final class TermRegistry implements ResetInterface
         $this->entityManager->persist($str);
 
         if ($createStubs) {
-            $this->ensureTranslationStubs($code, $sourceLocale);
+            $this->ensureTranslationStubs($code, $sourceLocale, $engine);
         }
 
         return $this->strCache[$cacheKey] = $code;
     }
 
-    private function ensureTranslationStubs(string $strCode, string $sourceLocale, string $engine = 'babel'): void
+    /** One blank row per (string, locale), carrying the engine that should translate it (null = default). */
+    private function ensureTranslationStubs(string $strCode, string $sourceLocale, ?string $engine = null): void
     {
         $targets = $this->targetLocales();
         foreach ($targets as $loc) {
@@ -158,7 +162,6 @@ final class TermRegistry implements ResetInterface
             $tr = $this->entityManager->getRepository(StrTranslation::class)->findOneBy([
                 'strCode' => $strCode,
                 'targetLocale' => $loc,
-                'engine' => $engine,
             ]);
 
             if ($tr) {
@@ -186,7 +189,9 @@ final class TermRegistry implements ResetInterface
     private function targetLocales(): array
     {
         // If LocaleContext grows a first-class API later, use it.
-        foreach (['getTargetLocales', 'getEnabledLocales'] as $m) {
+        // getEnabled() is LocaleContext's actual API (framework.enabled_locales); without it this
+        // fell through to [] and term labels never got STR_TR rows.
+        foreach (['getTargetLocales', 'getEnabledLocales', 'getEnabled'] as $m) {
             if (\method_exists($this->localeContext, $m)) {
                 $v = $this->localeContext->{$m}();
                 if (\is_array($v) && $v) {
